@@ -11,6 +11,33 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
 from reportlab.lib.units import cm
 
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from datetime import datetime
+
+SCOPES = ["https://www.googleapis.com/auth/calendar"]
+
+def get_calendar_service():
+    # No Secrets do Streamlit Cloud, você vai colar o JSON inteiro da service account
+    sa_info = st.secrets["google_service_account"]
+    creds = service_account.Credentials.from_service_account_info(sa_info, scopes=SCOPES)
+    return build("calendar", "v3", credentials=creds)
+
+def inserir_evento_google_calendar(calendar_id: str, summary: str, start_dt: datetime, end_dt: datetime, description: str = ""):
+    service = get_calendar_service()
+    event = {
+        "summary": summary,
+        "description": description,
+        "start": {"dateTime": start_dt.isoformat(), "timeZone": "America/Sao_Paulo"},
+        "end": {"dateTime": end_dt.isoformat(), "timeZone": "America/Sao_Paulo"},
+        "reminders": {
+            "useDefault": False,
+            "overrides": [
+                {"method": "popup", "minutes": 0},  # notifica na hora do evento
+            ],
+        },
+    }
+    return service.events().insert(calendarId=calendar_id, body=event).execute()
 
 # =========================
 # CONFIG
@@ -1417,3 +1444,4 @@ with tabs[5]:
             mime="application/pdf",
             key="dl_pdf_7dias"
         )
+
