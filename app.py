@@ -833,7 +833,7 @@ h1, h2, h3 { letter-spacing: -0.2px; }
 criar_tabelas()
 
 st.title("📚 Agenda da Faculdade — Inteligente")
-st.caption("Simples, prático e feito para leigos (com editar/excluir e PDFs organizados).")
+st.caption("Simples, prático e intuitivo (com editar/excluir e PDFs organizados).")
 
 materias_count, comps_pend, tars_pend, aulas_count, dispo_count = get_counts()
 
@@ -1608,6 +1608,7 @@ with tabs[5]:
             mime="application/pdf",
             key="dl_pdf_7dias"
         )
+
 
 
 
