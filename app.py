@@ -83,7 +83,7 @@ def inserir_evento_google_calendar(
     return service.events().insert(calendarId=calendar_id, body=event).execute()
 
 
-def criar_lembrete_7h_dia_anterior(
+def criar_lembrete_7h_no_dia(
     tipo: str,
     titulo: str,
     materia: str,
@@ -94,14 +94,14 @@ def criar_lembrete_7h_dia_anterior(
     """
     Cria:
     1) Evento principal (dia inteiro) na data do evento (opcional)
-    2) Evento-lembrete às 07:00 do dia anterior
+    2) Evento-lembrete às 07:00 do MESMO dia do evento
     """
     if not calendar_config_ok():
         raise RuntimeError("Secrets do Google Agenda não configurados (calendar_id/google_service_account).")
 
     calendar_id = st.secrets["calendar_id"]
 
-    # Evento principal (dia inteiro)
+    # Evento principal (dia inteiro) — permanece
     if criar_evento_principal:
         inserir_evento_google_calendar(
             calendar_id=calendar_id,
@@ -110,22 +110,19 @@ def criar_lembrete_7h_dia_anterior(
             all_day_date=data_evento,
         )
 
-    # Evento lembrete 07:00 do dia anterior
-    dia_anterior = data_evento - timedelta(days=1)
-
-    lembrete_inicio = datetime.combine(dia_anterior, time(7, 0))
-    lembrete_fim = datetime.combine(dia_anterior, time(7, 5))
+    # Lembrete 07:00 no MESMO dia
+    lembrete_inicio = datetime.combine(data_evento, time(7, 0))
+    lembrete_fim = datetime.combine(data_evento, time(7, 5))
 
     desc = f"Matéria: {materia}\nData: {data_evento.isoformat()}\n\n{(descricao or '').strip()}".strip()
 
     inserir_evento_google_calendar(
         calendar_id=calendar_id,
-        summary=f"🚨 Amanhã: {tipo} — {materia} ({titulo})",
+        summary=f"🚨 Hoje: {tipo} — {materia} ({titulo})",
         description=desc,
         start_dt=lembrete_inicio,
         end_dt=lembrete_fim,
     )
-
 
 # =========================
 # CONFIG
@@ -1060,7 +1057,7 @@ with tabs[1]:
             # envia para agenda
             if enviar_agenda:
                 try:
-                    criar_lembrete_7h_dia_anterior(
+                    criar_lembrete_7h_no_dia(
                         tipo=tipo,
                         titulo=titulo.strip(),
                         materia=materia_nome if materia_nome else "—",
@@ -1228,7 +1225,7 @@ with tabs[2]:
 
             if tem_prazo and enviar_agenda and prazo:
                 try:
-                    criar_lembrete_7h_dia_anterior(
+                    criar_lembrete_7h_no_dia(
                         tipo="Tarefa",
                         titulo=titulo.strip(),
                         materia=materia_nome if materia_nome else "—",
@@ -1611,5 +1608,6 @@ with tabs[5]:
             mime="application/pdf",
             key="dl_pdf_7dias"
         )
+
 
 
