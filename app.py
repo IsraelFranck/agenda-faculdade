@@ -1036,7 +1036,7 @@ with tabs[1]:
         descricao = st.text_area("Descrição (opcional)", placeholder="Ex.: Conteúdo do capítulo 3 ao 6")
 
         colx, coly = st.columns([1, 1])
-        enviar_agenda = colx.checkbox("Enviar lembrete no Google Agenda (07:00 do dia anterior)", value=True, key="chk_comp_agenda")
+        enviar_agenda = colx.checkbox("Enviar lembrete às 07:00 no dia da prova/tarefa", value=True, key="chk_comp_agenda")
         criar_evento_principal = coly.checkbox("Criar também evento do dia (dia inteiro)", value=True, key="chk_comp_principal")
 
         ok = st.form_submit_button("Salvar", type="primary")
@@ -1608,6 +1608,7 @@ with tabs[5]:
             mime="application/pdf",
             key="dl_pdf_7dias"
         )
+
 
 
 
