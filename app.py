@@ -1,6 +1,6 @@
 import streamlit as st
 import sqlite3
-from datetime import date, timedelta, time
+from datetime import date, timedelta, time, datetime
 from io import BytesIO
 import json
 
@@ -11,33 +11,121 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
 from reportlab.lib.units import cm
 
+# Google Calendar
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from datetime import datetime
 
+
+# =========================
+# GOOGLE CALENDAR HELPERS
+# =========================
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
+TZ = "America/Sao_Paulo"
+
+
+def calendar_config_ok() -> bool:
+    """Retorna True se os secrets necessários existirem."""
+    try:
+        _ = st.secrets["calendar_id"]
+        _ = st.secrets["google_service_account"]
+        return True
+    except Exception:
+        return False
+
 
 def get_calendar_service():
-    # No Secrets do Streamlit Cloud, você vai colar o JSON inteiro da service account
     sa_info = st.secrets["google_service_account"]
     creds = service_account.Credentials.from_service_account_info(sa_info, scopes=SCOPES)
-    return build("calendar", "v3", credentials=creds)
+    return build("calendar", "v3", credentials=creds, cache_discovery=False)
 
-def inserir_evento_google_calendar(calendar_id: str, summary: str, start_dt: datetime, end_dt: datetime, description: str = ""):
+
+def inserir_evento_google_calendar(
+    calendar_id: str,
+    summary: str,
+    description: str = "",
+    start_dt: datetime | None = None,
+    end_dt: datetime | None = None,
+    all_day_date: date | None = None,
+):
+    """
+    Insere evento no Google Calendar.
+    - Se all_day_date for fornecido, cria evento de DIA INTEIRO.
+    - Caso contrário, usa start_dt/end_dt como dateTime.
+    """
     service = get_calendar_service()
-    event = {
-        "summary": summary,
-        "description": description,
-        "start": {"dateTime": start_dt.isoformat(), "timeZone": "America/Sao_Paulo"},
-        "end": {"dateTime": end_dt.isoformat(), "timeZone": "America/Sao_Paulo"},
-        "reminders": {
-            "useDefault": False,
-            "overrides": [
-                {"method": "popup", "minutes": 0},  # notifica na hora do evento
-            ],
-        },
-    }
+
+    if all_day_date is not None:
+        # Evento de dia inteiro: usa "date"
+        event = {
+            "summary": summary,
+            "description": description,
+            "start": {"date": all_day_date.isoformat()},
+            "end": {"date": (all_day_date + timedelta(days=1)).isoformat()},
+            "reminders": {
+                "useDefault": False,
+                "overrides": [{"method": "popup", "minutes": 0}],
+            },
+        }
+    else:
+        if start_dt is None or end_dt is None:
+            raise ValueError("Para evento com horário, start_dt e end_dt são obrigatórios.")
+        event = {
+            "summary": summary,
+            "description": description,
+            "start": {"dateTime": start_dt.isoformat(), "timeZone": TZ},
+            "end": {"dateTime": end_dt.isoformat(), "timeZone": TZ},
+            "reminders": {
+                "useDefault": False,
+                "overrides": [{"method": "popup", "minutes": 0}],
+            },
+        }
+
     return service.events().insert(calendarId=calendar_id, body=event).execute()
+
+
+def criar_lembrete_7h_dia_anterior(
+    tipo: str,
+    titulo: str,
+    materia: str,
+    data_evento: date,
+    descricao: str = "",
+    criar_evento_principal: bool = True,
+):
+    """
+    Cria:
+    1) Evento principal (dia inteiro) na data do evento (opcional)
+    2) Evento-lembrete às 07:00 do dia anterior
+    """
+    if not calendar_config_ok():
+        raise RuntimeError("Secrets do Google Agenda não configurados (calendar_id/google_service_account).")
+
+    calendar_id = st.secrets["calendar_id"]
+
+    # Evento principal (dia inteiro)
+    if criar_evento_principal:
+        inserir_evento_google_calendar(
+            calendar_id=calendar_id,
+            summary=f"{tipo}: {materia} — {titulo}",
+            description=(descricao or "").strip(),
+            all_day_date=data_evento,
+        )
+
+    # Evento lembrete 07:00 do dia anterior
+    dia_anterior = data_evento - timedelta(days=1)
+
+    lembrete_inicio = datetime.combine(dia_anterior, time(7, 0))
+    lembrete_fim = datetime.combine(dia_anterior, time(7, 5))
+
+    desc = f"Matéria: {materia}\nData: {data_evento.isoformat()}\n\n{(descricao or '').strip()}".strip()
+
+    inserir_evento_google_calendar(
+        calendar_id=calendar_id,
+        summary=f"🚨 Amanhã: {tipo} — {materia} ({titulo})",
+        description=desc,
+        start_dt=lembrete_inicio,
+        end_dt=lembrete_fim,
+    )
+
 
 # =========================
 # CONFIG
@@ -51,6 +139,7 @@ WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
 # =========================
 def conectar():
     return sqlite3.connect(DB_NAME, check_same_thread=False)
+
 
 def criar_tabelas():
     conn = conectar()
@@ -106,6 +195,7 @@ def criar_tabelas():
     conn.commit()
     conn.close()
 
+
 def dias_para(data_iso: str) -> int:
     try:
         alvo = date.fromisoformat(data_iso)
@@ -113,12 +203,15 @@ def dias_para(data_iso: str) -> int:
     except:
         return 0
 
+
 def to_hhmm(t: time) -> str:
     return f"{t.hour:02d}:{t.minute:02d}"
+
 
 def hhmm_para_minutos(hhmm: str) -> int:
     h, m = hhmm.split(":")
     return int(h) * 60 + int(m)
+
 
 def listar_materias_full():
     conn = conectar()
@@ -128,6 +221,7 @@ def listar_materias_full():
     conn.close()
     return rows
 
+
 def listar_materias():
     conn = conectar()
     cur = conn.cursor()
@@ -135,6 +229,7 @@ def listar_materias():
     rows = cur.fetchall()
     conn.close()
     return rows
+
 
 def get_counts():
     conn = conectar()
@@ -151,6 +246,7 @@ def get_counts():
     dispo = cur.fetchone()[0]
     conn.close()
     return materias, comps_pend, tars_pend, aulas, dispo
+
 
 def apagar_todos_os_dados_e_zerar_ids():
     conn = conectar()
@@ -189,6 +285,7 @@ def carregar_disponibilidade():
         dispo[int(wd)] = int(mins)
     return dispo
 
+
 def carregar_aulas():
     conn = conectar()
     cur = conn.cursor()
@@ -204,12 +301,14 @@ def carregar_aulas():
         aulas[wd].sort(key=lambda x: x[0])
     return aulas
 
+
 def materias_vistas_no_dia(aulas, weekday):
     vistos = []
     for ini, fim, mid in aulas.get(weekday, []):
         if mid is not None:
             vistos.append(mid)
     return list(set(vistos))
+
 
 def carregar_prazos_pendentes_por_materia():
     conn = conectar()
@@ -255,6 +354,7 @@ def carregar_prazos_pendentes_por_materia():
         out[mid].sort(key=lambda x: x[3])
     return out
 
+
 def proximo_prazo_relevante(itens):
     if not itens:
         return None
@@ -262,6 +362,7 @@ def proximo_prazo_relevante(itens):
     if futuros:
         return futuros[0]
     return sorted(itens, key=lambda x: abs(x[3]))[0]
+
 
 def score_materia(dificuldade: int, delta_prazo, foi_vista_hoje: bool):
     s = 0.0
@@ -275,6 +376,7 @@ def score_materia(dificuldade: int, delta_prazo, foi_vista_hoje: bool):
     if foi_vista_hoje:
         s += 2.0
     return s
+
 
 def gerar_cronograma_detalhado(
     hoje: date,
@@ -296,7 +398,6 @@ def gerar_cronograma_detalhado(
     aulas = carregar_aulas()
     prazos_map = carregar_prazos_pendentes_por_materia()
 
-    # Detecta se existe algum prazo FUTURO (>= 0) em qualquer matéria
     ha_prazos_futuros = False
     for _mid, itens in prazos_map.items():
         if any(delta >= 0 for (_, _, _, delta) in itens):
@@ -322,19 +423,14 @@ def gerar_cronograma_detalhado(
             delta = prox[3] if prox else None
             delta_score = delta if (delta is not None and delta >= 0) else None
 
-            # Caso 1: tem prazos futuros → urgência manda
             if ha_prazos_futuros:
                 s = score_materia(dif.get(mid, 3), delta_score, (mid in vistos))
-            # Caso 2: NÃO tem prazos → modo equilibrado (mais humano)
             else:
                 if equilibrar_sem_prazos:
-                    # dif 1..5 → pesos 1.0, 1.4, 1.8, 2.2, 2.6
                     s = 1.0 + (dif.get(mid, 3) - 1) * 0.4
-                    # Reforço pós-aula conta mais quando não tem prazos
                     if mid in vistos:
                         s += 0.8
                 else:
-                    # Priorizar dificuldade “puro”
                     s = score_materia(dif.get(mid, 3), None, (mid in vistos))
 
             scores.append((mid, s))
@@ -348,7 +444,6 @@ def gerar_cronograma_detalhado(
 
         pick_index = 0
         for _sess_idx in range(qtd):
-            # escolher mid (anti repetição)
             chosen = None
             tries = 0
             while tries < len(scores):
@@ -400,7 +495,7 @@ def gerar_cronograma_detalhado(
 
 
 # =========================
-# PDFs BONITOS (com quebra de linha correta)
+# PDFs BONITOS
 # =========================
 def _footer(canvas, doc):
     canvas.saveState()
@@ -410,8 +505,10 @@ def _footer(canvas, doc):
     canvas.drawRightString(A4[0] - 2*cm, 1.2*cm, f"Página {doc.page}")
     canvas.restoreState()
 
+
 def _safe(s):
     return "" if s is None else str(s)
+
 
 def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> bytes:
     buf = BytesIO()
@@ -425,8 +522,6 @@ def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> byt
     title = ParagraphStyle("title", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=18, spaceAfter=12)
     h2 = ParagraphStyle("h2", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=12, spaceBefore=10, spaceAfter=6)
     normal = ParagraphStyle("normal", parent=styles["BodyText"], fontName="Helvetica", fontSize=10, leading=13)
-
-    # Estilo menor e com quebra de linha para células
     small = ParagraphStyle("small", parent=styles["BodyText"], fontName="Helvetica", fontSize=8, leading=10)
 
     story = []
@@ -442,7 +537,6 @@ def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> byt
         doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
         return buf.getvalue()
 
-    # Resumo
     total_sessoes = len(plano)
     total_min = sum(int(x.get("duracao_min", 0)) for x in plano)
     resumo_por_materia = {}
@@ -459,14 +553,12 @@ def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> byt
     story.append(Paragraph(f"Top prioridades (tempo): <b>{_safe(top_txt)}</b>", normal))
     story.append(Spacer(1, 0.5*cm))
 
-    # Agrupar por dia
     by_day = {}
     for x in plano:
         by_day.setdefault(x["data"], []).append(x)
 
     story.append(Paragraph("Cronograma por dia", h2))
 
-    # Larguras proporcionais usando a largura útil real do doc
     col_sessao = 1.2 * cm
     col_materia = 4.2 * cm
     col_duracao = 2.0 * cm
@@ -490,7 +582,7 @@ def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> byt
                 Paragraph(str(i), small),
                 Paragraph(_safe(it.get("materia")), small),
                 Paragraph(f"{int(it.get('duracao_min', 0))} min", small),
-                Paragraph(detalhes, small),  # quebra linha ok
+                Paragraph(detalhes, small),
             ])
 
         t = Table(
@@ -512,7 +604,6 @@ def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> byt
         story.append(t)
         story.append(Spacer(1, 0.45*cm))
 
-    # Resumo final por matéria
     story.append(PageBreak())
     story.append(Paragraph("Resumo por matéria (tempo total)", h2))
 
@@ -542,6 +633,7 @@ def gerar_pdf_cronograma(plano: list, dias: int, sessao: int, pausa: int) -> byt
 
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return buf.getvalue()
+
 
 def gerar_pdf_proximos7(dados: dict) -> bytes:
     buf = BytesIO()
@@ -588,7 +680,8 @@ def gerar_pdf_proximos7(dados: dict) -> bytes:
                 Paragraph(_safe(x.get("titulo")), small),
                 Paragraph(_safe(x.get("materia")), small),
             ])
-        t = Table(table_data, colWidths=[2.2*cm, 1.2*cm, 1.6*cm, 2.4*cm, 5.2*cm, doc.width - (2.2*cm+1.2*cm+1.6*cm+2.4*cm+5.2*cm)], repeatRows=1)
+        t = Table(table_data, colWidths=[2.2*cm, 1.2*cm, 1.6*cm, 2.4*cm, 5.2*cm,
+                                        doc.width - (2.2*cm+1.2*cm+1.6*cm+2.4*cm+5.2*cm)], repeatRows=1)
         t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F2F2F2")),
             ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#DDDDDD")),
@@ -619,7 +712,7 @@ def gerar_pdf_proximos7(dados: dict) -> bytes:
                 Paragraph(_safe(x.get("titulo")), small),
                 Paragraph(_safe(x.get("materia")), small),
             ])
-        # Larguras que cabem e quebram linha
+
         w1, w2, w3, w5 = 2.2*cm, 1.2*cm, 1.6*cm, 3.0*cm
         w4 = doc.width - (w1 + w2 + w3 + w5)
         t2 = Table(table_data, colWidths=[w1, w2, w3, w4, w5], repeatRows=1)
@@ -673,6 +766,7 @@ def exportar_json() -> bytes:
         "disponibilidade": dispo,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
 
 def importar_json(file_bytes: bytes, substituir: bool = True) -> tuple[bool, str]:
     try:
@@ -728,7 +822,6 @@ def importar_json(file_bytes: bytes, substituir: bool = True) -> tuple[bool, str
 # =========================
 st.set_page_config(page_title="Agenda da Faculdade", page_icon="📚", layout="wide")
 
-# CSS leve (mais “bonito”)
 st.markdown("""
 <style>
 .block-container { padding-top: 1.2rem; }
@@ -745,7 +838,6 @@ criar_tabelas()
 st.title("📚 Agenda da Faculdade — Inteligente")
 st.caption("Simples, prático e feito para leigos (com editar/excluir e PDFs organizados).")
 
-# Sidebar: Wizard + Backup/Reset
 materias_count, comps_pend, tars_pend, aulas_count, dispo_count = get_counts()
 
 with st.sidebar:
@@ -756,6 +848,33 @@ with st.sidebar:
     st.write(("✅" if step1 else "⬜"), "1) Matérias cadastradas")
     st.write(("✅" if step2 else "⬜"), "2) Disponibilidade definida")
     st.write(("✅" if step3 else "⬜"), "3) Aulas cadastradas (opcional)")
+
+    st.divider()
+
+    st.subheader("📅 Google Agenda")
+    if calendar_config_ok():
+        st.success("Secrets detectados ✅")
+        # Teste rápido
+        with st.expander("Teste rápido (criar evento agora)"):
+            if st.button("Criar evento teste (hoje + 1 min)", key="btn_teste_calendar"):
+                try:
+                    now = datetime.now()
+                    start = now + timedelta(minutes=1)
+                    end = start + timedelta(minutes=5)
+                    inserir_evento_google_calendar(
+                        calendar_id=st.secrets["calendar_id"],
+                        summary="✅ Teste Agenda (Streamlit)",
+                        description="Se você está vendo isso, a integração funcionou.",
+                        start_dt=start,
+                        end_dt=end,
+                    )
+                    st.success("Evento teste criado! Veja na agenda.")
+                except Exception as e:
+                    st.error(f"Falhou ao criar evento: {e}")
+                    st.info("Causas comuns: calendário NÃO foi compartilhado com a service account, ou calendar_id errado.")
+    else:
+        st.warning("Secrets NÃO encontrados.")
+        st.caption("Você precisa de: calendar_id e [google_service_account] em Settings → Secrets.")
 
     st.divider()
 
@@ -805,7 +924,6 @@ tabs = st.tabs([
     "🧠 Cronograma Inteligente",
     "⏳ Próximos 7 dias",
 ])
-
 
 # =========================
 # TAB: MATÉRIAS (CRUD)
@@ -894,7 +1012,7 @@ with tabs[0]:
 
 
 # =========================
-# TAB: PROVAS/TRABALHOS (CRUD + “faltam X” + marcar feito)
+# TAB: PROVAS/TRABALHOS (CRUD + Google Agenda)
 # =========================
 with tabs[1]:
     st.subheader("Provas e Trabalhos")
@@ -919,12 +1037,18 @@ with tabs[1]:
         if atalho == "+14 dias": base = date.today() + timedelta(days=14)
 
         descricao = st.text_area("Descrição (opcional)", placeholder="Ex.: Conteúdo do capítulo 3 ao 6")
+
+        colx, coly = st.columns([1, 1])
+        enviar_agenda = colx.checkbox("Enviar lembrete no Google Agenda (07:00 do dia anterior)", value=True, key="chk_comp_agenda")
+        criar_evento_principal = coly.checkbox("Criar também evento do dia (dia inteiro)", value=True, key="chk_comp_principal")
+
         ok = st.form_submit_button("Salvar", type="primary")
 
     if ok:
         if not titulo.strip():
             st.warning("Digite um título.")
         else:
+            # salva no DB
             conn = conectar()
             cur = conn.cursor()
             cur.execute("""INSERT INTO compromissos (tipo, titulo, materia_id, data, descricao, feito)
@@ -932,9 +1056,28 @@ with tabs[1]:
                         (tipo, titulo.strip(), materias_map[materia_nome], base.isoformat(), descricao.strip()))
             conn.commit()
             conn.close()
-            st.success("Salvo!")
+
+            # envia para agenda
+            if enviar_agenda:
+                try:
+                    criar_lembrete_7h_dia_anterior(
+                        tipo=tipo,
+                        titulo=titulo.strip(),
+                        materia=materia_nome if materia_nome else "—",
+                        data_evento=base,
+                        descricao=descricao.strip(),
+                        criar_evento_principal=criar_evento_principal,
+                    )
+                    st.success("Salvo! ✅ Lembrete criado no Google Agenda.")
+                except Exception as e:
+                    st.success("Salvo no app ✅")
+                    st.error(f"Mas NÃO consegui criar na agenda: {e}")
+                    st.info("Verifique: (1) Secrets no Streamlit Cloud, (2) Calendário compartilhado com a service account, (3) calendar_id correto.")
+            else:
+                st.success("Salvo!")
             st.rerun()
 
+    # --- Lista / Editar / Excluir (restante igual ao seu) ---
     st.divider()
     st.markdown("### 📋 Lista (com ‘faltam X dias’)")
 
@@ -1021,7 +1164,8 @@ with tabs[1]:
                 cur.execute("""UPDATE compromissos
                                SET tipo=?, titulo=?, materia_id=?, data=?, descricao=?, feito=?
                                WHERE id=?""",
-                            (tipo2, titulo2.strip(), materias_map[materia2], data2.isoformat(), desc2.strip(), 1 if feito2 else 0, rid))
+                            (tipo2, titulo2.strip(), materias_map[materia2], data2.isoformat(),
+                             desc2.strip(), 1 if feito2 else 0, rid))
                 conn.commit()
                 conn.close()
                 st.success("Atualizado.")
@@ -1055,6 +1199,7 @@ with tabs[2]:
         col1, col2 = st.columns(2)
         titulo = col1.text_input("Tarefa", placeholder="Ex.: Resumo do capítulo 2")
         materia_nome = col2.selectbox("Matéria", list(materias_map.keys()), key="sel_add_task_materia")
+
         tem_prazo = st.checkbox("Essa tarefa tem prazo", value=True, key="chk_add_task_prazo")
         base = st.date_input("Prazo", value=date.today(), key="dt_add_task")
         atalho = st.selectbox("Atalho de prazo", ["—", "Hoje", "Amanhã", "+7 dias", "+14 dias"], key="atalho_add_task")
@@ -1062,6 +1207,10 @@ with tabs[2]:
         if atalho == "Amanhã": base = date.today() + timedelta(days=1)
         if atalho == "+7 dias": base = date.today() + timedelta(days=7)
         if atalho == "+14 dias": base = date.today() + timedelta(days=14)
+
+        enviar_agenda = st.checkbox("Enviar lembrete no Google Agenda (07:00 do dia anterior)", value=True, key="chk_task_agenda")
+        criar_evento_principal = st.checkbox("Criar também evento do dia (dia inteiro)", value=False, key="chk_task_principal")
+
         ok = st.form_submit_button("Salvar", type="primary")
 
     if ok:
@@ -1069,13 +1218,31 @@ with tabs[2]:
             st.warning("Digite a tarefa.")
         else:
             prazo = base.isoformat() if tem_prazo else None
+
             conn = conectar()
             cur = conn.cursor()
             cur.execute("INSERT INTO tarefas (titulo, materia_id, prazo, feito) VALUES (?, ?, ?, 0)",
                         (titulo.strip(), materias_map[materia_nome], prazo))
             conn.commit()
             conn.close()
-            st.success("Salvo!")
+
+            if tem_prazo and enviar_agenda and prazo:
+                try:
+                    criar_lembrete_7h_dia_anterior(
+                        tipo="Tarefa",
+                        titulo=titulo.strip(),
+                        materia=materia_nome if materia_nome else "—",
+                        data_evento=base,
+                        descricao="",
+                        criar_evento_principal=criar_evento_principal,
+                    )
+                    st.success("Salvo! ✅ Lembrete criado no Google Agenda.")
+                except Exception as e:
+                    st.success("Salvo no app ✅")
+                    st.error(f"Mas NÃO consegui criar na agenda: {e}")
+                    st.info("Verifique: calendário compartilhado com a service account e secrets.")
+            else:
+                st.success("Salvo!")
             st.rerun()
 
     st.divider()
@@ -1444,4 +1611,5 @@ with tabs[5]:
             mime="application/pdf",
             key="dl_pdf_7dias"
         )
+
 
